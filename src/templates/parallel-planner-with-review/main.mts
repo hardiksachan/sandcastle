@@ -42,6 +42,8 @@ const hooks = {
 // starts. Avoids a full npm install from scratch; the hook above handles
 // platform-specific binaries and any packages added since the last copy.
 const copyToWorktree = ["node_modules"];
+const sandboxProvider = docker(sandcastle.getWorkbenchBacklogSandboxOptions());
+const workbenchEnv = sandcastle.getWorkbenchFeatureEnv();
 
 // ---------------------------------------------------------------------------
 // Main loop
@@ -61,7 +63,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // -------------------------------------------------------------------------
   const plan = await sandcastle.run({
     hooks,
-    sandbox: docker(),
+    sandbox: sandboxProvider,
     name: "planner",
     // One iteration is enough: the planner just needs to read and reason,
     // not write code.
@@ -109,44 +111,64 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
 
   const settled = await Promise.allSettled(
     issues.map(async (issue) => {
-      const sandbox = await sandcastle.createSandbox({
-        branch: issue.branch,
-        sandbox: docker(),
-        hooks,
-        copyToWorktree,
-      });
-
-      try {
-        // Run the implementer
-        const implement = await sandbox.run({
-          name: "implementer",
-          maxIterations: 100,
-          agent: sandcastle.claudeCode("claude-sonnet-4-6"),
-          promptFile: "./.sandcastle/implement-prompt.md",
-          promptArgs: {
-            TASK_ID: issue.id,
-            ISSUE_TITLE: issue.title,
-            BRANCH: issue.branch,
-          },
+      // TASK_ID: issue.id remains the canonical prompt arg in non-workbench mode.
+      const runIssue = async (taskId: string, issueTitle: string) => {
+        const sandbox = await sandcastle.createSandbox({
+          branch: issue.branch,
+          sandbox: sandboxProvider,
+          hooks,
+          copyToWorktree,
         });
 
-        // Only review if the implementer produced commits
-        if (implement.commits.length > 0) {
-          await sandbox.run({
-            name: "reviewer",
-            maxIterations: 1,
+        try {
+          // Run the implementer
+          const implement = await sandbox.run({
+            name: "implementer",
+            maxIterations: 100,
             agent: sandcastle.claudeCode("claude-sonnet-4-6"),
-            promptFile: "./.sandcastle/review-prompt.md",
+            promptFile: "./.sandcastle/implement-prompt.md",
             promptArgs: {
+              TASK_ID: taskId,
+              ISSUE_TITLE: issueTitle,
               BRANCH: issue.branch,
             },
           });
-        }
 
-        return implement;
-      } finally {
-        await sandbox.close();
+          if (!implement.completionSignal) {
+            throw new Error(
+              `Feature Task ${taskId} did not reach the completion signal before the iteration ended.`,
+            );
+          }
+
+          // Only review if the implementer produced commits
+          if (implement.commits.length > 0) {
+            await sandbox.run({
+              name: "reviewer",
+              maxIterations: 1,
+              agent: sandcastle.claudeCode("claude-sonnet-4-6"),
+              promptFile: "./.sandcastle/review-prompt.md",
+              promptArgs: {
+                BRANCH: issue.branch,
+              },
+            });
+          }
+
+          return implement;
+        } finally {
+          await sandbox.close();
+        }
+      };
+
+      if (workbenchEnv) {
+        return sandcastle.withClaimedFeatureTask({ taskId: issue.id }, async (task) =>
+          runIssue(String(task.id), task.title),
+        );
       }
+
+      return {
+        task: undefined,
+        value: await runIssue(issue.id, issue.title),
+      };
     }),
   );
 
@@ -162,13 +184,12 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // Only pass branches that actually produced commits to the merge phase.
   // An agent that ran successfully but made no commits has nothing to merge.
   const completedIssues = settled
-    .map((outcome, i) => ({ outcome, issue: issues[i]! }))
-    .filter(
-      (entry) =>
-        entry.outcome.status === "fulfilled" &&
-        entry.outcome.value.commits.length > 0,
-    )
-    .map((entry) => entry.issue);
+    .flatMap((outcome, i) => {
+      if (outcome.status !== "fulfilled" || !outcome.value) {
+        return [];
+      }
+      return outcome.value.value.commits.length > 0 ? [issues[i]!] : [];
+    });
 
   const completedBranches = completedIssues.map((i) => i.branch);
 
@@ -196,7 +217,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // -------------------------------------------------------------------------
   await sandcastle.run({
     hooks,
-    sandbox: docker(),
+    sandbox: sandboxProvider,
     name: "merger",
     maxIterations: 1,
     agent: sandcastle.claudeCode("claude-sonnet-4-6"),

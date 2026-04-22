@@ -37,6 +37,8 @@ const hooks = {
 // starts. Avoids a full npm install from scratch; the hook above handles
 // platform-specific binaries and any packages added since the last copy.
 const copyToWorktree = ["node_modules"];
+const sandbox = docker(sandcastle.getWorkbenchBacklogSandboxOptions());
+const workbenchEnv = sandcastle.getWorkbenchFeatureEnv();
 
 // ---------------------------------------------------------------------------
 // Main loop
@@ -55,16 +57,54 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // The agent signals completion via <promise>COMPLETE</promise> when done.
   // The result contains the branch name the agent worked on.
   // -------------------------------------------------------------------------
-  const implement = await sandcastle.run({
-    hooks,
-    copyToWorktree,
-    sandbox: docker(),
-    branchStrategy: { type: "merge-to-head" },
-    name: "implementer",
-    maxIterations: 100,
-    agent: sandcastle.claudeCode("claude-sonnet-4-6"),
-    promptFile: "./.sandcastle/implement-prompt.md",
-  });
+  const claimed = workbenchEnv
+    ? await sandcastle.withClaimedFeatureTask({}, async (task) => {
+        const result = await sandcastle.run({
+          hooks,
+          copyToWorktree,
+          sandbox,
+          branchStrategy: { type: "merge-to-head" },
+          name: "implementer",
+          maxIterations: 100,
+          agent: sandcastle.claudeCode("claude-sonnet-4-6"),
+          promptFile: "./.sandcastle/implement-prompt.md",
+          promptArgs: {
+            TASK_ID: String(task.id),
+            ISSUE_TITLE: task.title,
+          },
+        });
+
+        if (!result.completionSignal) {
+          throw new Error(
+            `Feature Task ${task.id} did not reach the completion signal before the iteration ended.`,
+          );
+        }
+
+        return result;
+      })
+    : {
+        value: await sandcastle.run({
+          hooks,
+          copyToWorktree,
+          sandbox,
+          branchStrategy: { type: "merge-to-head" },
+          name: "implementer",
+          maxIterations: 100,
+          agent: sandcastle.claudeCode("claude-sonnet-4-6"),
+          promptFile: "./.sandcastle/implement-prompt.md",
+          promptArgs: {
+            TASK_ID: "",
+            ISSUE_TITLE: "",
+          },
+        }),
+      };
+
+  if (!claimed) {
+    console.log("No eligible Feature Tasks to work on. Exiting.");
+    break;
+  }
+
+  const implement = claimed.value;
 
   // Extract the branch the agent worked on so the reviewer can target it.
   const branch = implement.branch;
@@ -87,7 +127,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   await sandcastle.run({
     hooks,
     copyToWorktree,
-    sandbox: docker(),
+    sandbox,
     branchStrategy: { type: "branch", branch },
     name: "reviewer",
     maxIterations: 1,

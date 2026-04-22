@@ -43,6 +43,30 @@ export type { SandboxHooks } from "./SandboxLifecycle.js";
 export type { MountConfig } from "./MountConfig.js";
 export { CwdError } from "./resolveCwd.js";
 export { claudeCode, codex, opencode, pi } from "./AgentProvider.js";
+export {
+  claimFeatureTask,
+  claimNextFeatureTask,
+  completeFeatureTask,
+  getWorkbenchFeatureEnv,
+  getWorkbenchBacklogSandboxOptions,
+  listEligibleFeatureTasks,
+  listWorkbenchRunLogs,
+  loadFeatureTasks,
+  parseFeatureTask,
+  readWorkbenchRunLog,
+  requeueFeatureTask,
+  runWorkbenchFeatureTasksCli,
+  selectEligibleFeatureTasks,
+  withClaimedFeatureTask,
+  viewFeatureTask,
+} from "./WorkbenchFeatureTasks.js";
+export type {
+  ClaimedFeatureTaskResult,
+  FeatureTask,
+  WorkbenchBacklogSandboxOptions,
+  WorkbenchFeatureEnv,
+  WorkbenchRunLog,
+} from "./WorkbenchFeatureTasks.js";
 export type {
   AgentProvider,
   AgentCommandOptions,

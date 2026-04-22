@@ -1,4 +1,8 @@
-import { run, claudeCode } from "@ai-hero/sandcastle";
+import {
+  claudeCode,
+  getWorkbenchBacklogSandboxOptions,
+  run,
+} from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 
 // Blank template: customize this to build your own orchestration.
@@ -7,6 +11,6 @@ import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 
 await run({
   agent: claudeCode("claude-opus-4-6"),
-  sandbox: docker(),
+  sandbox: docker(getWorkbenchBacklogSandboxOptions()),
   promptFile: "./.sandcastle/prompt.md",
 });

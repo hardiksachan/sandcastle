@@ -37,6 +37,8 @@ const hooks = {
 // starts. Avoids a full npm install from scratch; the hook above handles
 // platform-specific binaries and any packages added since the last copy.
 const copyToWorktree = ["node_modules"];
+const sandbox = docker(sandcastle.getWorkbenchBacklogSandboxOptions());
+const workbenchEnv = sandcastle.getWorkbenchFeatureEnv();
 
 // ---------------------------------------------------------------------------
 // Main loop
@@ -56,7 +58,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // -------------------------------------------------------------------------
   const plan = await sandcastle.run({
     hooks,
-    sandbox: docker(),
+    sandbox,
     name: "planner",
     // One iteration is enough: the planner just needs to read and reason,
     // not write code.
@@ -103,27 +105,62 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // -------------------------------------------------------------------------
   const settled = await Promise.allSettled(
     issues.map((issue) =>
-      sandcastle.run({
-        hooks,
-        copyToWorktree,
-        // Each agent starts on its own branch via branchStrategy on run().
-        sandbox: docker(),
-        branchStrategy: { type: "branch", branch: issue.branch },
-        name: "implementer",
-        // Give each agent plenty of room to implement and iterate on tests.
-        maxIterations: 100,
-        // Sonnet for execution: fast and capable enough for typical issue work.
-        agent: sandcastle.claudeCode("claude-sonnet-4-6"),
-        promptFile: "./.sandcastle/implement-prompt.md",
-        // Prompt arguments substitute {{TASK_ID}}, {{ISSUE_TITLE}},
-        // and {{BRANCH}} placeholders in implement-prompt.md before the
-        // agent sees the prompt.
-        promptArgs: {
-          TASK_ID: issue.id,
-          ISSUE_TITLE: issue.title,
-          BRANCH: issue.branch,
-        },
-      }),
+      workbenchEnv
+        ? sandcastle.withClaimedFeatureTask({ taskId: issue.id }, async (task) => {
+            const result = await sandcastle.run({
+              hooks,
+              copyToWorktree,
+              // Each agent starts on its own branch via branchStrategy on run().
+              sandbox,
+              branchStrategy: { type: "branch", branch: issue.branch },
+              name: "implementer",
+              // Give each agent plenty of room to implement and iterate on tests.
+              maxIterations: 100,
+              // Sonnet for execution: fast and capable enough for typical issue work.
+              agent: sandcastle.claudeCode("claude-sonnet-4-6"),
+              promptFile: "./.sandcastle/implement-prompt.md",
+              // Prompt arguments substitute {{TASK_ID}}, {{ISSUE_TITLE}},
+              // and {{BRANCH}} placeholders in implement-prompt.md before the
+              // agent sees the prompt.
+              promptArgs: {
+                TASK_ID: String(task.id),
+                ISSUE_TITLE: task.title,
+                BRANCH: issue.branch,
+              },
+            });
+
+            if (!result.completionSignal) {
+              throw new Error(
+                `Feature Task ${task.id} did not reach the completion signal before the iteration ended.`,
+              );
+            }
+
+            return result;
+          })
+        : sandcastle.run({
+            hooks,
+            copyToWorktree,
+            // Each agent starts on its own branch via branchStrategy on run().
+            sandbox,
+            branchStrategy: { type: "branch", branch: issue.branch },
+            name: "implementer",
+            // Give each agent plenty of room to implement and iterate on tests.
+            maxIterations: 100,
+            // Sonnet for execution: fast and capable enough for typical issue work.
+            agent: sandcastle.claudeCode("claude-sonnet-4-6"),
+            promptFile: "./.sandcastle/implement-prompt.md",
+            // Prompt arguments substitute {{TASK_ID}}, {{ISSUE_TITLE}},
+            // and {{BRANCH}} placeholders in implement-prompt.md before the
+            // agent sees the prompt.
+            promptArgs: {
+              TASK_ID: issue.id,
+              ISSUE_TITLE: issue.title,
+              BRANCH: issue.branch,
+            },
+          }).then((value) => ({
+            task: undefined,
+            value,
+          })),
     ),
   );
 
@@ -138,21 +175,12 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
 
   // Only pass branches that actually produced commits to the merge phase.
   // An agent that ran successfully but made no commits has nothing to merge.
-  const completedIssues = settled
-    .map((outcome, i) => ({ outcome, issue: issues[i]! }))
-    .filter(
-      (
-        entry,
-      ): entry is {
-        outcome: PromiseFulfilledResult<
-          Awaited<ReturnType<typeof sandcastle.run>>
-        >;
-        issue: (typeof issues)[number];
-      } =>
-        entry.outcome.status === "fulfilled" &&
-        entry.outcome.value.commits.length > 0,
-    )
-    .map((entry) => entry.issue);
+  const completedIssues = settled.flatMap((outcome, i) => {
+    if (outcome.status !== "fulfilled" || !outcome.value) {
+      return [];
+    }
+    return outcome.value.value.commits.length > 0 ? [issues[i]!] : [];
+  });
 
   const completedBranches = completedIssues.map((i) => i.branch);
 
@@ -180,7 +208,7 @@ for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
   // -------------------------------------------------------------------------
   await sandcastle.run({
     hooks,
-    sandbox: docker(),
+    sandbox,
     name: "merger",
     maxIterations: 1,
     // Sonnet is sufficient for merge conflict resolution.

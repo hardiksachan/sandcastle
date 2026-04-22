@@ -231,6 +231,11 @@ export interface BacklogManagerEntry {
   };
   /** Lines to append to `.env.example` for this backlog manager, or empty string if none needed. */
   readonly envExample: string;
+  /** Extra files to scaffold into `.sandcastle/` for this backlog manager. */
+  readonly files?: ReadonlyArray<{
+    readonly name: string;
+    readonly content: string;
+  }>;
 }
 
 const GITHUB_CLI_TOOLS = `# Install GitHub CLI
@@ -252,6 +257,12 @@ RUN apt-get update && apt-get install -y \\
 RUN curl -fsSL https://raw.githubusercontent.com/steveyegge/beads/main/scripts/install.sh | bash
 
 RUN corepack enable`;
+
+const WORKBENCH_FEATURE_TASKS_HELPER = `import { runWorkbenchFeatureTasksCli } from "@ai-hero/sandcastle";
+
+const exitCode = await runWorkbenchFeatureTasksCli(process.argv.slice(2));
+process.exitCode = exitCode;
+`;
 
 const BACKLOG_MANAGER_REGISTRY: BacklogManagerEntry[] = [
   {
@@ -276,6 +287,29 @@ GH_TOKEN=`,
       BACKLOG_MANAGER_TOOLS: BEADS_TOOLS,
     },
     envExample: "",
+  },
+  {
+    name: "workbench-feature-tasks",
+    label: "Workbench Feature Tasks",
+    templateArgs: {
+      LIST_TASKS_COMMAND: "node .sandcastle/workbench-feature-tasks.mjs list",
+      VIEW_TASK_COMMAND:
+        "node .sandcastle/workbench-feature-tasks.mjs view {{TASK_ID}}",
+      CLOSE_TASK_COMMAND:
+        'printf "Feature Task status updates are handled by the host workflow.\\n"',
+      BACKLOG_MANAGER_TOOLS: "",
+    },
+    envExample: `# Absolute path to the feature root that owns tasks/
+FEATURE_DIR=
+
+# Repo name to filter Feature Tasks for
+REPO_NAME=`,
+    files: [
+      {
+        name: "workbench-feature-tasks.mjs",
+        content: WORKBENCH_FEATURE_TASKS_HELPER,
+      },
+    ],
   },
 ];
 
@@ -671,6 +705,14 @@ export const scaffold = (
           .writeFileString(join(configDir, ".env.example"), envExampleContent)
           .pipe(Effect.mapError((e) => new Error(e.message))),
         copyTemplateFiles(templateDir, configDir, mainFilename),
+        Effect.all(
+          (backlogManager.files ?? []).map((file) =>
+            fs
+              .writeFileString(join(configDir, file.name), file.content)
+              .pipe(Effect.mapError((e) => new Error(e.message))),
+          ),
+          { concurrency: "unbounded" },
+        ),
       ],
       { concurrency: "unbounded" },
     );

@@ -460,7 +460,7 @@ describe("InitService scaffold", () => {
       expect(mainTs).toContain("branch");
     });
 
-    it("implement-prompt.md contains issue selection and closure, not prompt argument placeholders", async () => {
+    it("implement-prompt.md contains issue selection, closure, and optional workbench task placeholders", async () => {
       const dir = await makeDir();
       await runScaffold(dir, { templateName: "sequential-reviewer" });
 
@@ -471,7 +471,8 @@ describe("InitService scaffold", () => {
       expect(prompt).toContain("gh issue list");
       expect(prompt).toContain("gh issue close");
       expect(prompt).not.toContain("{{ISSUE_NUMBER}}");
-      expect(prompt).not.toContain("{{ISSUE_TITLE}}");
+      expect(prompt).toContain("{{TASK_ID}}");
+      expect(prompt).toContain("{{ISSUE_TITLE}}");
       expect(prompt).not.toContain("{{BRANCH}}");
     });
 
@@ -1078,10 +1079,13 @@ describe("InitService scaffold", () => {
   // --- Backlog manager ---
 
   describe("Backlog manager registry", () => {
-    it("listBacklogManagers returns github-issues and beads", () => {
+    it("listBacklogManagers returns github-issues, beads, and workbench-feature-tasks", () => {
       const managers = listBacklogManagers();
       expect(managers.some((m) => m.name === "github-issues")).toBe(true);
       expect(managers.some((m) => m.name === "beads")).toBe(true);
+      expect(managers.some((m) => m.name === "workbench-feature-tasks")).toBe(
+        true,
+      );
     });
 
     it("getBacklogManager returns github-issues entry with expected templateArgs", () => {
@@ -1118,6 +1122,28 @@ describe("InitService scaffold", () => {
         "corepack enable",
       );
       expect(manager!.templateArgs.BACKLOG_MANAGER_TOOLS).not.toContain("gh");
+    });
+
+    it("getBacklogManager returns workbench-feature-tasks entry with expected templateArgs", () => {
+      const manager = getBacklogManager("workbench-feature-tasks");
+      expect(manager).toBeDefined();
+      expect(manager!.label).toBe("Workbench Feature Tasks");
+      expect(manager!.templateArgs.LIST_TASKS_COMMAND).toContain(
+        "workbench-feature-tasks.mjs list",
+      );
+      expect(manager!.templateArgs.VIEW_TASK_COMMAND).toContain(
+        "workbench-feature-tasks.mjs view",
+      );
+      expect(manager!.templateArgs.CLOSE_TASK_COMMAND).toContain(
+        "host workflow",
+      );
+      expect(manager!.envExample).toContain("FEATURE_DIR=");
+      expect(manager!.envExample).toContain("REPO_NAME=");
+      expect(
+        manager!.files?.some(
+          (file) => file.name === "workbench-feature-tasks.mjs",
+        ),
+      ).toBe(true);
     });
 
     it("getBacklogManager returns undefined for unknown manager", () => {
@@ -1161,6 +1187,40 @@ describe("InitService scaffold", () => {
       expect(prompt).not.toContain("gh issue");
       expect(prompt).not.toContain("{{LIST_TASKS_COMMAND}}");
       expect(prompt).not.toContain("{{CLOSE_TASK_COMMAND}}");
+    });
+
+    it("simple-loop with workbench-feature-tasks produces prompt with local helper commands", async () => {
+      const dir = await makeDir();
+      await runScaffold(dir, {
+        templateName: "simple-loop",
+        backlogManager: getBacklogManager("workbench-feature-tasks"),
+      });
+
+      const prompt = await readFile(
+        join(dir, ".sandcastle", "prompt.md"),
+        "utf-8",
+      );
+      const envExample = await readFile(
+        join(dir, ".sandcastle", ".env.example"),
+        "utf-8",
+      );
+      const helper = await readFile(
+        join(dir, ".sandcastle", "workbench-feature-tasks.mjs"),
+        "utf-8",
+      );
+      const main = await readFile(
+        join(dir, ".sandcastle", "main.mts"),
+        "utf-8",
+      );
+
+      expect(prompt).toContain(
+        "node .sandcastle/workbench-feature-tasks.mjs list",
+      );
+      expect(prompt).toContain("host workflow");
+      expect(envExample).toContain("FEATURE_DIR=");
+      expect(envExample).toContain("REPO_NAME=");
+      expect(helper).toContain("runWorkbenchFeatureTasksCli");
+      expect(main).toContain("getWorkbenchBacklogSandboxOptions");
     });
 
     it("simple-loop with beads skips --label Sandcastle (no label to strip)", async () => {
